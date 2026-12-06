@@ -234,3 +234,6 @@ __pycache__/
 
 # IDE settings
 .vscode/
+
+#Secrets
+.streamlit/secrets.toml
