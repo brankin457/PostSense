@@ -138,20 +138,50 @@ def instagram_callback(request: Request):
         # EXCHANGE AUTHORIZATION CODE FOR TOKEN
         # ==========================================
 
+        
         token_response = requests.get(
             f"{GRAPH_API}/oauth/access_token",
             params={
                 "client_id": app_id,
                 "client_secret": app_secret,
+                "redirect_uri": os.getenv("INSTAGRAM_REDIRECT_URI"),
                 "code": code,
             },
             timeout=30,
         )
 
-        token_response.raise_for_status()
-
         token_data = token_response.json()
+
+        if not token_response.ok or "access_token" not in token_data:
+            error_data = token_data.get("error", {})
+
+            error_message = escape(
+                str(error_data.get("message", "No access token returned."))
+            )
+            error_type = escape(str(error_data.get("type", "Unknown")))
+            error_code = escape(str(error_data.get("code", "Unknown")))
+            error_subcode = escape(
+                str(error_data.get("error_subcode", "None"))
+            )
+            trace_id = escape(
+                str(error_data.get("fbtrace_id", "Unavailable"))
+            )
+
+            return HTMLResponse(
+                f"""
+                <h2>Meta Token Exchange Failed</h2>
+                <p><b>HTTP Status:</b> {token_response.status_code}</p>
+                <p><b>Error:</b> {error_message}</p>
+                <p><b>Type:</b> {error_type}</p>
+                <p><b>Error Code:</b> {error_code}</p>
+                <p><b>Subcode:</b> {error_subcode}</p>
+                <p><b>Trace ID:</b> {trace_id}</p>
+                """,
+                status_code=400,
+            )
+
         access_token = token_data["access_token"]
+
 
         # ==========================================
         # RETRIEVE INSTAGRAM ACCOUNT DATA

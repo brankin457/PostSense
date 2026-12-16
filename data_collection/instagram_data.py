@@ -38,10 +38,13 @@ def fetch_instagram_data(access_token):
 
     # Retrieve account profile.
     profile = get(
-        account_id,
-        {"fields": "id,username,account_type,media_count"},
+    account_id,
+    {
+        "fields": "id,username,name,biography,website,"
+                  "followers_count,follows_count,media_count"
+    },
+    
     )
-
     # Retrieve the ten most recent posts.
     posts_data = get(
         f"{account_id}/media",
