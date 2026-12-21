@@ -17,6 +17,11 @@ IMPORTANT:
 
 import requests
 
+from data_collection.media_storage import (
+    download_post_media,
+    save_instagram_data
+)
+
 
 GRAPH_API = "https://graph.facebook.com/v27.0"
 
@@ -107,7 +112,9 @@ def fetch_instagram_data(access_token, max_posts=100):
         {
             "fields": (
                 "id,caption,media_type,media_product_type,"
-                "permalink,timestamp,like_count,comments_count"
+                "permalink,timestamp,like_count,comments_count,"
+                "media_url,thumbnail_url,"
+                "children{id,media_type,media_url,thumbnail_url}"
             ),
             "limit": 100
         }
@@ -249,10 +256,19 @@ def fetch_instagram_data(access_token, max_posts=100):
         post["followers_at_posting"] = None
 
     # -----------------------------------------------------
-    # STEP 7: Return all retrieved information.
+    # STEP 7: Download media files.
     # -----------------------------------------------------
 
-    return {
+    posts = download_post_media(
+        posts,
+        account_id
+    )
+
+    # -----------------------------------------------------
+    # STEP 8: Package all Instagram information.
+    # -----------------------------------------------------
+
+    result = {
         "accounts": accounts,
         "account": account,
         "profile": profile,
@@ -260,3 +276,13 @@ def fetch_instagram_data(access_token, max_posts=100):
         "posts_retrieved": len(posts),
         "post_limit": max_posts
     }
+
+    # -----------------------------------------------------
+    # STEP 9: Save everything to SQLite.
+    # -----------------------------------------------------
+
+    database_path = save_instagram_data(result)
+
+    result["database_path"] = database_path
+
+    return result

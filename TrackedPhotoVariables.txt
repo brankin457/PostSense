@@ -1,0 +1,103 @@
+Subject presence: Face count, people count, animal count (more faces = more likes).
+Image brightness/saturation: Brighter, higher-contrast images generally boost attention.
+Composition clarity: Rule-of-thirds subject placement, low clutter, strong focal point (clear main object).
+Color warmth: Warm-tone images (reds/oranges) often get more positive reactions.
+Text overlay: Minimal to moderate text; large easy-to-read text can highlight key message.
+Emotional tone: Positive emotions (joy, awe) in image/caption tend to increase sharing.
+Caption length & style: Medium-length captions with relevant hashtags and a call-to-action.
+Hashtags and tags: Number of hashtags (up to a point), presence of trending tags.
+Posting time: Day-of-week and hour (e.g. Wed/Thurs evenings often high use).
+Follower count & niche: Normalize engagement by audience size and account category.
+Filter/editing: Use of popular filters (e.g. “Clarendon”), and overall image quality (sharpness).
+Video vs Photo: Reels may get more views, but static images often get higher per-view likes.
+
+Lil bit of notes on Pydantic
+I bet youre asking yourself, what does pydantic even do?
+Well myself, Im glad you asked
+
+Pydantic can check, for example,
+whether Brightness is a number, 
+Face count is a nonnegative number,
+Oriantation is one of the allowed categories,
+Emotion scores are between 0 and 1
+and all the required information is present 
+
+So the workflow will go:
+1. AI analyzes the Instagram Photo
+2. Pydantic Schema checks types, allowed values, ranges, and structure
+3. The record is ready to save to the app (PostSense Yaya!!!!)
+
+
+
+
+
+Making the data model 
+
+THIS IS PROTOTYPE ONE CODE, THE CODE IN THE PROJECT WILL MOST LIKELY BE 
+UPDATED AND ADJUSTED
+
+class ImageFeatures(BaseModel):
+    average_color: List[int] #(Aka [R,G,B], not too crazy)
+    brightness: float
+    saturation: float
+    contrast: float
+    dominant_colors: List[str] # a list of color codes like #A85F7D,... if possible to even collect
+    color_temp: float        #warm vs cool indicator (if possible)
+
+class SubjectFeatures(BaseModel):
+    face_count: int
+    people_count: int
+    animal_count: int
+    objects: List[str]    #A list of all the objects detected
+
+class CompositionFeatures(BaseModel):
+    orientation: str #"portrait" or "landscape" or "square"
+    rule_of_thirds: bool
+    symmetry: bool
+    depth_of_field: float  #degree of background blur
+    visual_complexity: float #some sort of clutter metric 
+
+class EmotionFeatures(BaseModel):  #Percentages
+    joy: float  
+    awe: float
+    sadness: float
+    anger: float
+    compassion: float
+    other_emotions: Dict[str, float]  #Dict stores data as pairs
+    emotional_intensity: float
+
+class TextBrandingFeatures(BaseModel):
+    text_present: bool
+    text_percentage: float #Percentage of Post
+    text_color: str
+    logo_present: bool
+    logo_size: float #possibly make this a percent of screen taken up
+
+class CaptionFeatures(BaseModel):
+    word_count: int
+    hashtag_count: int
+    hashtag_list: List[str] #Collect hashtags to compare
+    emoji_count: int
+    sentiment: float #Tf does this expect. THis variable is reccomended by the internet *shrugs*
+    questions: int
+
+class TimingFeatures(BaseModel):
+    day_of_week: str
+    hour_of_day: int
+
+class PostFeatures(BaseModel):
+    post_id: str
+    timestamp: datetime
+    followers: int
+    likes: int
+    comments: int
+    average_engagement_rate: float
+    image: ImageFeatures
+    subject: SubjectFeatures
+    composition: CompositionFeatures
+    emotion: EmotionFeatures
+    branding: TextBrandingFeatures
+    caption: CaptionFeatures
+    timing: TimingFeatures
+    media_type: str   #image video or carousel
+    frame_count: int = None #for videos and carousels
