@@ -2,7 +2,7 @@
 
 import streamlit as st
 
-from app_pages import (
+from postsense.dashboard.pages import (
     engagement,
     overview,
     performance,
@@ -11,11 +11,14 @@ from app_pages import (
     posting_trends,
     statistical_analysis,
 )
-from components.html import render_html
-from components.loading import show_loading_screen
-from components.styles import apply_global_styles
-from config.settings import load_credentials
-from services.dashboard import analyze_account, load_instagram_data
+from postsense.dashboard.components.html import render_html
+from postsense.dashboard.components.loading import show_loading_screen
+from postsense.dashboard.components.styles import apply_global_styles
+from postsense.config.settings import (
+    get_instagram_login_url,
+    load_credentials,
+)
+from postsense.services.dashboard import analyze_account, load_instagram_data
 
 
 # =========================================================
@@ -187,7 +190,7 @@ if not access_token:
 
     st.link_button(
         "Connect Instagram →",
-        "http://127.0.0"
+        get_instagram_login_url(credentials)
     )
 
     st.stop()
@@ -230,6 +233,7 @@ pages = [
     st.Page(
         lambda: overview.render(account_data),
         title="Overview",
+        url_path="overview",
         default=True
     ),
     st.Page(
