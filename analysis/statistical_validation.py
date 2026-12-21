@@ -466,20 +466,3 @@ def evaluate_data_readiness(
         }
     }
 
-
-# ---------------------------------------------------------
-# STEP 9: Human-readable readiness label.
-# ---------------------------------------------------------
-
-def get_readiness_label(readiness):
-
-    labels = {
-        "insufficient_data": "Insufficient Data",
-        "exploratory": "Exploratory Analysis",
-        "higher_confidence": "Higher Confidence"
-    }
-
-    return labels.get(
-        readiness,
-        "Unknown"
-    )
