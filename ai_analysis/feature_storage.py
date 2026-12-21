@@ -1,14 +1,13 @@
-
-import hashlib
-import json
-import sqlite3
+"""Extract and store visual features for downloaded Instagram images."""
 
 from datetime import datetime, timezone
-from pathlib import Path
+import hashlib
+import json
 
-from data_collection.media_storage import DATABASE_PATH, PROJECT_ROOT
 from ai_analysis.image_features import analyze_image
-
+from config.settings import PROJECT_ROOT
+from database.connection import db_session
+from database.schema import initialize_database
 
 ANALYZER_VERSION = "1.0"
 
@@ -25,34 +24,6 @@ def get_file_hash(file_path):
     return digest.hexdigest()
 
 
-def initialize_feature_database():
-    """Create the image feature table if it doesn't exist."""
-
-    with sqlite3.connect(DATABASE_PATH) as connection:
-
-        connection.execute("""
-            CREATE TABLE IF NOT EXISTS image_features (
-
-                post_id TEXT NOT NULL,
-                slide_index INTEGER NOT NULL,
-                media_id TEXT,
-                local_path TEXT NOT NULL,
-
-                file_hash TEXT NOT NULL,
-                analyzer_version TEXT NOT NULL,
-
-                extraction_status TEXT NOT NULL,
-                features_json TEXT,
-                error_message TEXT,
-
-                extracted_at TEXT,
-
-                PRIMARY KEY (post_id, slide_index)
-
-            )
-        """)
-
-
 def run_feature_extraction(force=False):
     """
     Analyze all downloaded images.
@@ -61,7 +32,7 @@ def run_feature_extraction(force=False):
     analyzer version are skipped.
     """
 
-    initialize_feature_database()
+    initialize_database()
 
     results = {
         "analyzed": 0,
@@ -70,11 +41,9 @@ def run_feature_extraction(force=False):
         "missing": 0
     }
 
-    with sqlite3.connect(DATABASE_PATH) as connection:
+    with db_session() as conn:
 
-        connection.row_factory = sqlite3.Row
-
-        media_assets = connection.execute("""
+        media_assets = conn.execute("""
             SELECT
                 post_id,
                 slide_index,
@@ -94,16 +63,14 @@ def run_feature_extraction(force=False):
             absolute_path = PROJECT_ROOT / local_path
 
             if not absolute_path.is_file():
-
                 results["missing"] += 1
-
                 continue
 
             try:
 
                 file_hash = get_file_hash(absolute_path)
 
-                existing = connection.execute("""
+                existing = conn.execute("""
                     SELECT file_hash, analyzer_version, extraction_status
                     FROM image_features
                     WHERE post_id = ? AND slide_index = ?
@@ -116,9 +83,7 @@ def run_feature_extraction(force=False):
                     and existing["analyzer_version"] == ANALYZER_VERSION
                     and existing["extraction_status"] == "completed"
                 ):
-
                     results["skipped"] += 1
-
                     continue
 
                 features = analyze_image(absolute_path)
@@ -127,7 +92,7 @@ def run_feature_extraction(force=False):
                     timezone.utc
                 ).isoformat()
 
-                connection.execute("""
+                conn.execute("""
                     INSERT INTO image_features (
                         post_id,
                         slide_index,
@@ -144,7 +109,6 @@ def run_feature_extraction(force=False):
 
                     ON CONFLICT(post_id, slide_index)
                     DO UPDATE SET
-
                         media_id = excluded.media_id,
                         local_path = excluded.local_path,
                         file_hash = excluded.file_hash,
@@ -172,7 +136,7 @@ def run_feature_extraction(force=False):
 
                 results["failed"] += 1
 
-                connection.execute("""
+                conn.execute("""
                     INSERT INTO image_features (
                         post_id,
                         slide_index,
@@ -189,7 +153,6 @@ def run_feature_extraction(force=False):
 
                     ON CONFLICT(post_id, slide_index)
                     DO UPDATE SET
-
                         extraction_status = excluded.extraction_status,
                         error_message = excluded.error_message,
                         extracted_at = excluded.extracted_at
@@ -206,19 +169,15 @@ def run_feature_extraction(force=False):
                     datetime.now(timezone.utc).isoformat()
                 ))
 
-        connection.commit()
-
     return results
 
 
 def get_image_feature_records(post_id=None):
     """Retrieve successfully analyzed images from SQLite."""
 
-    initialize_feature_database()
+    initialize_database()
 
-    with sqlite3.connect(DATABASE_PATH) as connection:
-
-        connection.row_factory = sqlite3.Row
+    with db_session() as conn:
 
         query = """
             SELECT
@@ -246,7 +205,7 @@ def get_image_feature_records(post_id=None):
 
         query += " ORDER BY p.timestamp DESC, f.slide_index ASC"
 
-        rows = connection.execute(
+        rows = conn.execute(
             query,
             parameters
         ).fetchall()
@@ -266,21 +225,20 @@ def get_image_feature_records(post_id=None):
     return records
 
 
-
 def get_feature_extraction_status():
     """Get a summary of available images and extraction progress."""
 
-    initialize_feature_database()
+    initialize_database()
 
-    with sqlite3.connect(DATABASE_PATH) as connection:
+    with db_session() as conn:
 
-        total_assets = connection.execute("""
+        total_assets = conn.execute("""
             SELECT COUNT(*)
             FROM media_assets
             WHERE local_path IS NOT NULL
         """).fetchone()[0]
 
-        rows = connection.execute("""
+        rows = conn.execute("""
             SELECT extraction_status, COUNT(*)
             FROM image_features
             GROUP BY extraction_status
@@ -288,7 +246,7 @@ def get_feature_extraction_status():
 
     status = {
         "total_assets": total_assets,
-        "analyzed": 0,
+        "completed": 0,
         "failed": 0
     }
 
@@ -296,19 +254,3 @@ def get_feature_extraction_status():
         status[extraction_status] = count
 
     return status
-    """Get a summary of image extraction progress."""
-
-    initialize_feature_database()
-
-    with sqlite3.connect(DATABASE_PATH) as connection:
-
-        rows = connection.execute("""
-            SELECT extraction_status, COUNT(*)
-            FROM image_features
-            GROUP BY extraction_status
-        """).fetchall()
-
-    return {
-        status: count
-        for status, count in rows
-    }

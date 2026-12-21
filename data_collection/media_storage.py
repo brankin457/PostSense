@@ -1,22 +1,20 @@
-
-import json
-import mimetypes
-import sqlite3
+"""Download and persist Instagram post metadata and media assets."""
 
 from datetime import datetime, timezone
-from pathlib import Path
+import json
+import mimetypes
 
 import requests
 
+from config.settings import PROJECT_ROOT
+from database.connection import DB_PATH, db_session
+from database.schema import initialize_database
 
 # ---------------------------------------------------------
 # STORAGE LOCATIONS
 # ---------------------------------------------------------
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-
 MEDIA_DIRECTORY = PROJECT_ROOT / "data" / "media"
-DATABASE_PATH = PROJECT_ROOT / "data" / "postsense.db"
 
 
 # ---------------------------------------------------------
@@ -94,7 +92,6 @@ def download_file(url, destination_folder, filename):
 # DOWNLOAD POST PHOTOS AND CAROUSEL SLIDES
 # ---------------------------------------------------------
 
-
 def download_post_media(posts, account_id):
     """
     Download Instagram images while checking SQLite first.
@@ -108,8 +105,8 @@ def download_post_media(posts, account_id):
     initialize_database()
 
     # Load previously saved media records from SQLite.
-    with sqlite3.connect(DATABASE_PATH) as connection:
-        existing_records = connection.execute("""
+    with db_session() as conn:
+        existing_records = conn.execute("""
             SELECT
                 post_id,
                 slide_index,
@@ -122,11 +119,11 @@ def download_post_media(posts, account_id):
 
     # Index records for quick lookup.
     existing_assets = {
-        (row[0], row[1]): {
-            "media_id": row[2],
-            "media_type": row[3],
-            "local_path": row[4],
-            "download_status": row[5]
+        (row["post_id"], row["slide_index"]): {
+            "media_id": row["media_id"],
+            "media_type": row["media_type"],
+            "local_path": row["local_path"],
+            "download_status": row["download_status"]
         }
         for row in existing_records
     }
@@ -238,53 +235,6 @@ def download_post_media(posts, account_id):
 
 
 # ---------------------------------------------------------
-# CREATE SQLITE DATABASE
-# ---------------------------------------------------------
-
-def initialize_database():
-
-    DATABASE_PATH.parent.mkdir(
-        parents=True,
-        exist_ok=True
-    )
-
-    with sqlite3.connect(DATABASE_PATH) as connection:
-
-        connection.execute("""
-            CREATE TABLE IF NOT EXISTS posts (
-
-                post_id TEXT PRIMARY KEY,
-                account_id TEXT,
-                timestamp TEXT,
-                media_type TEXT,
-                caption TEXT,
-                permalink TEXT,
-                raw_json TEXT,
-                saved_at TEXT
-
-            )
-        """)
-
-        connection.execute("""
-            CREATE TABLE IF NOT EXISTS media_assets (
-
-                post_id TEXT,
-                slide_index INTEGER,
-                media_id TEXT,
-                media_type TEXT,
-                local_path TEXT,
-                download_status TEXT,
-
-                PRIMARY KEY (post_id, slide_index),
-
-                FOREIGN KEY (post_id)
-                    REFERENCES posts(post_id)
-
-            )
-        """)
-
-
-# ---------------------------------------------------------
 # SAVE INSTAGRAM DATA TO SQLITE
 # ---------------------------------------------------------
 
@@ -300,13 +250,13 @@ def save_instagram_data(data):
         profile.get("id")
     )
 
-    with sqlite3.connect(DATABASE_PATH) as connection:
+    with db_session() as conn:
 
         for post in data.get("posts", []):
 
             post_id = post["id"]
 
-            connection.execute("""
+            conn.execute("""
                 INSERT OR REPLACE INTO posts (
                     post_id,
                     account_id,
@@ -330,14 +280,14 @@ def save_instagram_data(data):
             ))
 
             # Replace the stored asset list for this post.
-            connection.execute("""
+            conn.execute("""
                 DELETE FROM media_assets
                 WHERE post_id = ?
             """, (post_id,))
 
             for asset in post.get("media_assets", []):
 
-                connection.execute("""
+                conn.execute("""
                     INSERT INTO media_assets (
                         post_id,
                         slide_index,
@@ -356,5 +306,4 @@ def save_instagram_data(data):
                     asset.get("download_status")
                 ))
 
-    return str(DATABASE_PATH)
- 
+    return str(DB_PATH)
