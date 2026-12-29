@@ -5,7 +5,7 @@ import streamlit as st
 from postsense.dashboard.components.html import render_html
 
 
-def render():
+def render(account_id=None, username=None):
     """Render the Photo Studio page."""
     st.header("Your Photo Studio ✿")
 
@@ -13,6 +13,11 @@ def render():
         "Bring your next creative idea into PostSense. "
         "Upload photos to organize and preview your content."
     )
+    if account_id:
+        st.caption(
+            "Workspace for @"
+            + (username or str(account_id))
+        )
 
     render_html("""
     <div class="ps-pink">
@@ -34,7 +39,7 @@ def render():
         "Upload your photos",
         type=["jpg", "jpeg", "png"],
         accept_multiple_files=True,
-        key="uploaded_photos"
+        key=f"uploaded_photos_{account_id or 'unassigned'}"
     )
 
     if uploaded_files:

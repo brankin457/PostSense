@@ -1,18 +1,45 @@
 """PostSense Photo Lab dashboard page."""
 
+from datetime import datetime
+
 import streamlit as st
 
 from postsense.features.feature_storage import (
+    FeatureExtractionInProgress,
     get_feature_extraction_status,
     get_image_feature_records,
+    is_feature_extraction_running,
     run_feature_extraction,
 )
 from postsense.dashboard.components.html import render_html
 from postsense.config.settings import PROJECT_ROOT
+from postsense.persistence.schema import DEFAULT_USER_ID
 
 
-def render():
+def _format_post_option(post_id, post_timestamps):
+    if post_id == "All Posts":
+        return post_id
+
+    timestamp = post_timestamps.get(post_id)
+    if not timestamp:
+        return post_id
+
+    try:
+        post_date = datetime.fromisoformat(
+            str(timestamp).replace("Z", "+00:00")
+        ).date()
+    except ValueError:
+        return post_id
+
+    return f"{post_date.isoformat()} — {post_id}"
+
+
+def render(user_id=DEFAULT_USER_ID, account_id=None):
     """Render the Photo Lab page."""
+    if account_id is None:
+        st.error("Select an Instagram account to view its Photo Lab data.")
+        return
+
     st.header("Photo Lab ✿")
 
     st.write(
@@ -21,104 +48,138 @@ def render():
     )
 
     st.caption(
-        "Every image is analyzed independently, including "
-        "individual carousel slides."
+        "Analyze the first available image in each post by default. "
+        "Additional carousel images are optional."
     )
 
-    # -----------------------------------------
-    # EXTRACTION STATUS
-    # -----------------------------------------
+    status = get_feature_extraction_status(
+        user_id=user_id,
+        account_id=account_id,
+    )
+    first = status["first_photo"]
+    remaining = status["remaining_carousel"]
+    total = status
 
-    status = get_feature_extraction_status()
+    coverage_columns = st.columns(3)
+    for column, label, counts in (
+        (coverage_columns[0], "First-photo analysis", first),
+        (coverage_columns[1], "Additional carousel photos", remaining),
+        (coverage_columns[2], "All image analysis", total),
+    ):
+        with column:
+            st.metric(
+                label,
+                f"{counts['completed']} / {counts['total_assets']}",
+            )
+            st.caption(
+                f"{counts['pending']} pending · {counts['failed']} failed · "
+                f"{counts['missing']} missing"
+            )
 
-    total_assets = status.get("total_assets", 0)
-    analyzed = status.get("completed", 0)
-    failed = status.get("failed", 0)
-
-    col1, col2, col3 = st.columns(3)
-
-    with col1:
-        st.metric("Available Photos", total_assets)
-
-    with col2:
-        st.metric("Successfully Analyzed", analyzed)
-
-    with col3:
-        st.metric("Failed Extractions", failed)
-
-    if total_assets:
-        progress = min(analyzed / total_assets, 1.0)
-        st.progress(progress)
-
-        st.caption(
-            f"{analyzed} of {total_assets} available image assets "
-            f"have successfully been analyzed."
-        )
+    st.caption(
+        f"{first['completed']} of {first['total_posts']} retrieved posts have "
+        f"first-photo analysis available; {first['posts_with_images']} have "
+        "an image asset to analyze."
+    )
 
     render_html('<div class="ps-divider"></div>')
 
-    # -----------------------------------------
-    # RUN EXTRACTION
-    # -----------------------------------------
-
     st.subheader("Image feature extraction")
-
     st.write(
-        "Analyze downloaded photos and save their measurements "
-        "to the PostSense database."
+        "First-photo analysis uses the earliest image in each post's original "
+        "carousel order. Video items are excluded. Remaining carousel photos "
+        "are analyzed only when requested."
     )
 
-    force_reanalysis = st.checkbox(
-        "Reanalyze every image, including previously analyzed images",
-        value=False,
-        help=(
-            "Use this if you want to recalculate every image "
-            "with the current analyzer version."
-        )
+    operation_key = f"photo_analysis_running_{user_id}_{account_id}"
+    is_running = (
+        st.session_state.get(operation_key, False)
+        or is_feature_extraction_running(user_id, account_id)
+    )
+    action_columns = st.columns(2)
+    actions = (
+        (
+            action_columns[0],
+            "Analyze First Photos",
+            "first",
+            first,
+        ),
+        (
+            action_columns[1],
+            "Analyze Remaining Carousel Photos",
+            "remaining",
+            remaining,
+        ),
     )
 
-    if st.button(
-        "✨ Analyze Instagram Photos",
-        use_container_width=True
-    ):
+    for column, label, scope, counts in actions:
+        with column:
+            if scope == "remaining" and counts["total_assets"] == 0:
+                st.caption("No additional carousel images are available.")
 
-        with st.spinner(
-            "PostSense is measuring your photographs..."
-        ):
+            if st.button(
+                label,
+                use_container_width=True,
+                disabled=(
+                    is_running
+                    or (
+                        counts["pending"] == 0
+                        and counts["failed"] == 0
+                    )
+                ),
+                key=f"photo_analysis_{user_id}_{account_id}_{scope}",
+            ):
+                st.session_state[operation_key] = True
+                progress_bar = st.progress(0.0)
+                progress_message = st.empty()
 
-            extraction_results = run_feature_extraction(
-                force=force_reanalysis
+                def report_progress(processed, count, results):
+                    fraction = processed / count if count else 1.0
+                    progress_bar.progress(
+                        fraction,
+                        text=f"{processed} of {count} images processed",
+                    )
+                    progress_message.caption(
+                        f"{results['pending']} remaining · "
+                        f"{results['skipped']} already complete · "
+                        f"{results['failed']} failed"
+                    )
+
+                try:
+                    with st.spinner("Analyzing account photos..."):
+                        result = run_feature_extraction(
+                            user_id=user_id,
+                            account_id=account_id,
+                            scope=scope,
+                            progress_callback=report_progress,
+                        )
+                    st.session_state[
+                        f"photo_analysis_summary_{user_id}_{account_id}_{scope}"
+                    ] = result
+                except FeatureExtractionInProgress as error:
+                    st.info(str(error))
+                else:
+                    st.rerun()
+                finally:
+                    st.session_state[operation_key] = False
+
+            summary_key = (
+                f"photo_analysis_summary_{user_id}_{account_id}_{scope}"
             )
-
-        st.success("Image extraction finished!")
-
-        result_col1, result_col2, result_col3, result_col4 = st.columns(4)
-
-        with result_col1:
-            st.metric(
-                "Newly Analyzed",
-                extraction_results["analyzed"]
-            )
-
-        with result_col2:
-            st.metric(
-                "Already Analyzed",
-                extraction_results["skipped"]
-            )
-
-        with result_col3:
-            st.metric(
-                "Failed",
-                extraction_results["failed"]
-            )
-
-        with result_col4:
-            st.metric(
-                "Missing Files",
-                extraction_results["missing"]
-            )
-
-        st.rerun()
+            result = st.session_state.pop(summary_key, None)
+            if result:
+                message = (
+                    f"{result['processed']} of {result['total']} processed · "
+                    f"{result['pending']} unprocessed · "
+                    f"{result['analyzed']} analyzed · "
+                    f"{result['skipped']} skipped · "
+                    f"{result['failed']} failed · "
+                    f"{result['missing']} missing"
+                )
+                if result["failed"] or result["missing"]:
+                    st.warning(message)
+                else:
+                    st.success(message)
 
     render_html('<div class="ps-divider"></div>')
 
@@ -128,13 +189,16 @@ def render():
 
     st.subheader("Explore your analyzed photographs")
 
-    records = get_image_feature_records()
+    records = get_image_feature_records(
+        user_id=user_id,
+        account_id=account_id,
+    )
 
     if not records:
 
         st.info(
             "No image measurements are available yet. "
-            "Click 'Analyze Instagram Photos' above to get started."
+            "Click 'Analyze First Photos' to get started."
         )
 
     else:
@@ -143,9 +207,21 @@ def render():
             record["post_id"] for record in records
         ))
 
+        post_timestamps = {}
+        for record in records:
+            post_timestamps.setdefault(
+                record["post_id"],
+                record.get("timestamp")
+            )
+
         selected_post = st.selectbox(
             "Filter by Instagram post",
-            ["All Posts"] + post_ids
+            ["All Posts"] + post_ids,
+            key=f"photo_lab_post_{user_id}_{account_id}",
+            format_func=lambda post_id: _format_post_option(
+                post_id,
+                post_timestamps
+            )
         )
 
         if selected_post == "All Posts":

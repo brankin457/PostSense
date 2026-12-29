@@ -66,10 +66,10 @@ PostSense/
 
 1. The Streamlit dashboard reads local configuration and displays its seven pages.
 2. The separately hosted FastAPI application handles the Instagram login and callback.
-3. The callback calls the Instagram integration to retrieve account and post data.
-4. The integration downloads supported image media and saves post and media records to SQLite.
-5. The image-feature pipeline analyzes locally stored images, validates the results, and persists feature records.
-6. The dashboard service loads account data and runs the currently implemented scoring, comparison, bootstrap, and readiness calculations.
+3. The callback lists the professional accounts available to the authorization and, when needed, lets the user choose one.
+4. The integration retrieves that account's profile and posts, downloads supported image media, and saves owner/account-scoped records to SQLite.
+5. Image features are extracted only after a user requests an analysis in Photo Lab. First-photo analysis is the default; remaining carousel images are optional.
+6. The dashboard keeps the selected account in Streamlit session state and runs lightweight scoring, comparisons, and readiness checks. Bootstrap analysis runs only after a request on the Statistical Analysis page.
 7. The pure post-level dataset builder can combine post, image-slide, feature, and metric inputs, but is not yet connected to the dashboard service.
 8. Dashboard pages display the current analyses and image measurements.
 
@@ -96,7 +96,9 @@ Defines the Python dependencies required by the application.
 Provides project setup, launch instructions, and general project documentation.
 
 ### `.env`
-Contains local configuration and sensitive credentials, including authentication configuration. It must never be committed or exposed.
+Contains local Meta OAuth configuration and may contain the legacy Instagram
+credential imported during startup. It must never be committed or exposed;
+new connection tokens are kept in the ignored local credentials database.
 
 ### `.gitignore`
 Specifies files and folders Git should exclude, including sensitive configuration and local development artifacts.
@@ -216,14 +218,16 @@ Displays engagement insights.
 Examines posting patterns and trends.
 
 #### `statistical_analysis.py`
-Displays statistical readiness, sample sizes, warnings, and existing ranking-stability results.
+Displays statistical readiness and sample sizes immediately, and runs ranking-stability bootstrap only when requested.
 
 This page is the intended home for the future advanced statistical analysis interface.
 
 #### `photo_lab.py`
 Provides image-feature analysis functionality and displays extracted visual measurements.
 
-It can trigger image-feature extraction and inspect stored feature results.
+It reports first-photo, remaining-carousel, and total image coverage. Users can
+request first-photo analysis or optional analysis of the remaining carousel
+images; extraction does not run when the dashboard opens.
 
 #### `photo_studio.py`
 Provides the image-upload and creative workspace interface. Its existing upload functionality is not yet connected to persistent image-feature extraction.
@@ -285,11 +289,13 @@ Identified functions include:
 
 **`run_feature_extraction`**
 - Initializes the feature-storage schema.
-- Finds media assets with local image paths.
+- Selects all images, the first image per post, or remaining carousel images in original slide order.
+- Excludes video assets and scopes every operation to the selected owner/account.
 - Resolves paths under the project root.
 - Checks file hashes and analyzer versions.
 - Skips images that already have current completed results.
-- Supports forced reprocessing.
+- Reports progress and pending, skipped, failed, and missing counts.
+- Prevents concurrent image-analysis operations for the same account within the Streamlit process.
 - Stores successful feature results.
 - Records failures for individual images.
 
@@ -300,7 +306,8 @@ Calculates a SHA-256 hash of an image file. This helps identify whether an image
 Retrieves completed feature records and decodes their JSON payloads.
 
 **`get_feature_extraction_status`**
-Reports extraction progress and status counts.
+Reports hash- and analyzer-version-aware coverage for first photos, remaining
+carousel photos, and all images.
 
 ### `schemas.py`
 Defines Pydantic models for validating structured feature data.
@@ -324,15 +331,11 @@ Not every declared model currently has an active extraction implementation. Some
 Contains the Instagram integration and authentication logic.
 
 ### `authentication.py`
-FastAPI authentication application.
-
-Responsibilities:
-- Exposes the Instagram login route.
-- Constructs the authorization URL.
-- Handles the OAuth callback route.
-- Supports the authentication flow between PostSense and Instagram.
-
-The dashboard and FastAPI application run independently.
+FastAPI authentication application. It creates and validates OAuth state,
+exchanges the authorization code, and lets the user select an account when a
+Meta authorization exposes more than one. Temporary tokens remain server-side;
+the selected account and token are persisted by the integration. It does not
+write new credentials to `.env`.
 
 ### `api.py`
 Instagram data-collection functions.
@@ -340,7 +343,12 @@ Instagram data-collection functions.
 Identified functionality includes:
 
 **`fetch_instagram_data`**
-Retrieves Instagram account and post information through the configured integration.
+Retrieves a specifically selected Instagram account and its post information.
+The account ID and PostSense owner ID are passed through media and database
+persistence.
+
+**`list_instagram_accounts`**
+Lists professional Instagram accounts available to the OAuth credential.
 
 ### `media_storage.py`
 Downloads and stores available Instagram media assets.
@@ -349,6 +357,9 @@ Identified functionality includes:
 
 **`download_post_media`**
 Downloads image media and image children from carousel posts, records media paths, and maintains media-storage information.
+
+Media paths and database rows include both the PostSense owner and stable
+Instagram account ID. Existing media paths are reused during migration.
 
 The current implementation skips video media children. Complete mixed-media carousel manifests are a future enhancement.
 
@@ -365,15 +376,26 @@ The active database is:
 
 `data/postsense.db`
 
+The connection helper accepts an optional database path so migration and
+repository tests can use isolated temporary databases.
+
 ### `schema.py`
-Defines database initialization and table structures.
+Defines the user, Instagram-account, account-settings, post, media, and
+image-feature tables.
+Posts, media, and features use composite keys scoped by owner and Instagram
+account ID. Existing single-account tables are transactionally rebuilt and
+their rows are assigned to the local owner without deleting historical data.
 
 Identified functionality:
 
 **`initialize_database`**
-Creates the required database tables when they do not already exist.
+Creates the current tables and migrates the original schema when needed.
 
-Important architectural limitation: the existing initializer uses `CREATE TABLE IF NOT EXISTS`, which does not automatically add new columns to existing tables. Future schema changes should use explicit, versioned migrations.
+### `accounts.py`
+Stores and retrieves owner-scoped Instagram connections. Duplicate connections
+for the same user/account ID update the existing record. The legacy `.env`
+connection is imported once; disconnecting an account deactivates only that
+connection and leaves posts, media, and features intact.
 
 ---
 
@@ -385,12 +407,18 @@ Contains application-level orchestration.
 Coordinates the data and calculations needed by the dashboard.
 
 Identified responsibilities:
-- Calls the Instagram analysis/data workflow.
+- Loads and analyzes the selected Instagram account.
 - Applies performance scoring.
 - Builds comparison groups.
-- Runs bootstrap ranking analysis.
 - Evaluates statistical readiness.
-- Uses caching to reduce repeated work.
+- Uses owner/account-aware cache keys to prevent one account's data from being
+  reused for another.
+- Falls back to the selected account's saved data when credentials expire or
+  an Instagram refresh fails.
+
+`analyze_account` does not run image extraction or bootstrap analysis.
+`run_bootstrap_analysis` preserves the existing cohort/month resampling method
+and uses owner-, account-, and input-specific caching when explicitly called.
 
 The service has not yet been connected to the new `post_analysis_dataset.py` builder.
 
@@ -413,7 +441,14 @@ Empty placeholder for future predictive modeling.
 Contains local application data.
 
 ### `postsense.db`
-SQLite database containing post metadata, media records, and image-feature records.
+SQLite database containing PostSense users, Instagram connections, and
+owner/account-scoped post, media, and image-feature records. Access tokens are
+kept in a separate ignored local credentials database so they are not written
+to this tracked analytics database.
+
+### `instagram_credentials.db`
+Local access-token storage, excluded from version control. Treat it as private
+credential material; it is not encrypted by the application.
 
 ### `media/`
 Locally stored image assets.
@@ -454,6 +489,18 @@ It covers:
 - Zero versus missing engagement values.
 - Post-level observation uniqueness.
 - Numeric feature aggregation.
+
+### `test_multi_account.py`
+Tests duplicate-safe connections, owner/account data separation, OAuth account
+selection, account switching/cache isolation, saved-data fallback, empty
+accounts, and safe single-account disconnection using local databases and
+mocked API responses.
+
+### `test_on_demand_analysis.py`
+Tests that lightweight dashboard analysis does not call bootstrap, bootstrap
+results are account/input-specific, and first/remaining image selection,
+video exclusion, hash/version skips, failures, progress, retries, and duplicate
+operation prevention work against temporary databases.
 
 ---
 
@@ -523,9 +570,10 @@ The dataset builder accepts `first_slide_only` or `all_slides`. It leaves color 
 | `features/image_features.py` | `_estimate_blur_score` | Computes the documented inverse-Laplacian-variance blur proxy. |
 | | `analyze_image` | Normalizes and analyzes one image, returning validated image measurements. |
 | `features/feature_storage.py` | `get_file_hash` | Computes a SHA-256 file hash for image-change detection. |
-| | `run_feature_extraction` | Finds local image assets, skips current hash/version records unless forced, analyzes images, and stores success/failure status. |
+| | `run_feature_extraction` | Analyzes all, first-per-post, or remaining-carousel images; skips current hash/version records and reports progress/results. |
+| | `is_feature_extraction_running` | Checks the per-account in-process analysis lock. |
 | | `get_image_feature_records` | Retrieves completed image-feature records and decodes their feature payloads. |
-| | `get_feature_extraction_status` | Returns image-feature extraction status counts. |
+| | `get_feature_extraction_status` | Returns first-photo, remaining-carousel, and total coverage counts. |
 | `features/schemas.py` | `PostSenseBaseModel` | Shared Pydantic configuration; rejects undeclared extra fields. |
 | | `ImageFeatures` | Validates implemented image measurements, including color, lighting, dimensions, sharpness, blur score, and edge density. |
 | | `SubjectFeatures` | Defines fields for faces, people, animals, objects, and main subject; extraction is not implemented. |
@@ -546,16 +594,23 @@ The dataset builder accepts `first_slide_only` or `all_slides`. It leaves color 
 | | `get_instagram_login_url` | Constructs the FastAPI login URL using the optional configured base URL or local default. |
 | `persistence/connection.py` | `get_connection` | Opens a configured SQLite connection. |
 | | `db_session` | Provides a context-managed database session. |
-| `persistence/schema.py` | `initialize_database` | Creates the current tables if absent; it is not a versioned migration system. |
-| `services/dashboard.py` | `load_instagram_data` | Cached wrapper around Instagram data retrieval. |
-| | `analyze_account` | Runs performance scoring, age-cohort comparisons, bootstrap ranking stability, and readiness evaluation. |
-| `integrations/instagram/api.py` | `fetch_instagram_data` | Retrieves account/posts and available insights, follows pagination, then invokes media download/storage. Its nested request and insight helpers are local to this function. |
+| `persistence/schema.py` | `initialize_database` | Creates owner/account-scoped tables and migrates legacy post, media, and feature records transactionally. |
+| `persistence/accounts.py` | `list_accounts` | Lists a user's active Instagram account metadata without exposing credentials. |
+| | `save_account_connection` | Upserts one user/account relationship and delegates the token to private storage. |
+| `persistence/credentials.py` | `save_account_token` | Stores an access token in the ignored local credential database. |
+| | `delete_account_token` | Removes one user's token for one Instagram account. |
+| `services/dashboard.py` | `load_instagram_data` | Refreshes one account using owner/account-specific cache keys. |
+| | `analyze_account` | Runs lightweight performance scoring, age-cohort comparisons, and readiness evaluation using owner/account-specific cache keys. |
+| | `bootstrap_session_state_key` | Builds a stable session-state key from user, account, and the analysis input fingerprint. |
+| | `run_bootstrap_analysis` | Runs and caches the existing bootstrap method when explicitly requested. |
+| `integrations/instagram/api.py` | `list_instagram_accounts` | Retrieves professional accounts available to an OAuth authorization. |
+| | `fetch_instagram_data` | Retrieves a selected account's profile/posts and available insights, follows pagination, then invokes account-scoped media storage. Its nested request and insight helpers are local to this function. |
 | `integrations/instagram/authentication.py` | `health_check` | Serves the authentication service health endpoint. |
 | | `instagram_login` | Builds the Meta authorization redirect and tracks a temporary OAuth state. |
-| | `instagram_callback` | Validates callback state, exchanges the code, retrieves data, saves local prototype credentials, and returns a result page. |
+| | `instagram_callback` | Validates callback state, exchanges the code, and lets the user choose among assigned accounts. |
 | `integrations/instagram/media_storage.py` | `download_file` | Streams image content to a temporary file before replacing the destination; rejects non-image responses and returns an existing destination if encountered. |
 | | `download_post_media` | Reuses or downloads image posts/carousel image children and attaches media-asset metadata; video children are skipped. |
-| | `save_instagram_data` | Replaces post rows and their media-asset rows in SQLite. |
+| | `save_instagram_data` | Upserts owner/account-scoped post rows and replaces only that post's media-asset rows. |
 
 ## Dashboard pages and reusable components
 
@@ -600,7 +655,7 @@ The following are the exact direct dependencies declared in `requirements.txt`. 
 | `pandas` | `3.1.2` | Tabular analysis, grouping, and post-level dataset assembly. |
 | `Pillow` | `13.0.0` | Image loading, normalization, and visual measurements. |
 | `pydantic` | `2.14.4` | Feature model validation. |
-| `python-dotenv` | `1.2.4` | Local configuration loading and prototype credential persistence. |
+| `python-dotenv` | `1.2.4` | Local OAuth configuration loading and one-time legacy credential import. |
 | `requests` | `2.34.2` | Instagram/Meta API and media HTTP requests. |
 | `streamlit` | `1.68.0` | Dashboard and page navigation. |
 | `uvicorn` | `0.55.0` | ASGI server for FastAPI. |

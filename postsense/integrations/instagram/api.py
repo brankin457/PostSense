@@ -21,6 +21,8 @@ from postsense.integrations.instagram.media_storage import (
     download_post_media,
     save_instagram_data
 )
+from postsense.persistence.accounts import save_account_connection
+from postsense.persistence.schema import DEFAULT_USER_ID
 
 
 GRAPH_API = "https://graph.facebook.com/v27.0"
@@ -30,7 +32,24 @@ GRAPH_API = "https://graph.facebook.com/v27.0"
 # STEP 1: Retrieve Instagram account and post data.
 # ---------------------------------------------------------
 
-def fetch_instagram_data(access_token, max_posts=100):
+def list_instagram_accounts(access_token):
+    """Return professional Instagram accounts available to this authorization."""
+    response = requests.get(
+        f"{GRAPH_API}/me/assigned_instagram_accounts",
+        headers={"Authorization": f"Bearer {access_token}"},
+        params={"fields": "id,username"},
+        timeout=30,
+    )
+    response.raise_for_status()
+    return response.json().get("data", [])
+
+
+def fetch_instagram_data(
+    access_token,
+    max_posts=100,
+    account_id=None,
+    user_id=DEFAULT_USER_ID,
+):
 
     session = requests.Session()
 
@@ -70,19 +89,23 @@ def fetch_instagram_data(access_token, max_posts=100):
     # STEP 3: Find the Instagram account shared with the app.
     # -----------------------------------------------------
 
-    accounts_data = get(
-        "me/assigned_instagram_accounts",
-        {"fields": "id,username"}
-    )
-
-    accounts = accounts_data.get("data", [])
+    accounts = list_instagram_accounts(access_token)
 
     if not accounts:
         raise ValueError(
             "No Instagram accounts were shared with PostSense."
         )
 
-    account = accounts[0]
+    if account_id is None:
+        account = accounts[0]
+    else:
+        account = next(
+            (item for item in accounts if str(item.get("id")) == str(account_id)),
+            None
+        )
+        if account is None:
+            raise ValueError("The selected Instagram account is not available.")
+
     account_id = account["id"]
 
     # -----------------------------------------------------
@@ -93,7 +116,7 @@ def fetch_instagram_data(access_token, max_posts=100):
         account_id,
         {
             "fields": (
-                "id,username,name,biography,website,"
+                "id,username,name,biography,website,profile_picture_url,"
                 "followers_count,follows_count,media_count"
             )
         }
@@ -261,7 +284,8 @@ def fetch_instagram_data(access_token, max_posts=100):
 
     posts = download_post_media(
         posts,
-        account_id
+        account_id,
+        user_id=user_id,
     )
 
     # -----------------------------------------------------
@@ -281,8 +305,19 @@ def fetch_instagram_data(access_token, max_posts=100):
     # STEP 9: Save everything to SQLite.
     # -----------------------------------------------------
 
-    database_path = save_instagram_data(result)
+    save_account_connection(user_id, account, profile, access_token)
+    database_path = save_instagram_data(result, user_id=user_id)
 
     result["database_path"] = database_path
 
     return result
+
+
+def revoke_access_token(access_token):
+    """Ask Meta to revoke this authorization without exposing its token."""
+    response = requests.delete(
+        f"{GRAPH_API}/me/permissions",
+        headers={"Authorization": f"Bearer {access_token}"},
+        timeout=30,
+    )
+    response.raise_for_status()

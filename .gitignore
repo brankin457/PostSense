@@ -237,3 +237,9 @@ __pycache__/
 
 #Secrets
 .streamlit/secrets.toml
+
+# Local Instagram access-token storage
+/data/instagram_credentials.db
+/data/instagram_credentials.db-journal
+/data/instagram_credentials.db-shm
+/data/instagram_credentials.db-wal
